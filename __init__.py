@@ -650,20 +650,22 @@ GUARD_BLOCK = ("Blocked by webgraft: this conversation has read web content, and
                "can do it themselves or change tool_guard.")
 
 
-def _guard_ask_message() -> str:
-    """The approval message shown in the GUI when webgraft guards a tool (fallback to default)."""
-    val = _setting("guard_ask", None)
-    if isinstance(val, str):
-        return val
-    return GUARD_ASK
+def _guard_prefix(key: str) -> str:
+    """The user's own text (settings guard_ask / guard_block), shown BEFORE webgraft's message, never
+    instead of it: the block message tells the model not to work around the refusal, and a custom
+    text must not drop that. Plain text; {tool} is the only placeholder, so braces cannot break it."""
+    val = _setting(key, None)
+    return val.strip() + "\n\n" if isinstance(val, str) and val.strip() else ""
 
 
-def _guard_block_message() -> str:
-    """The block message shown in the GUI when webgraft blocks a tool (fallback to default)."""
-    val = _setting("guard_block", None)
-    if isinstance(val, str):
-        return val
-    return GUARD_BLOCK
+def _guard_ask_message(tool: str) -> str:
+    """The approval message when webgraft guards a tool: the user's guard_ask text, then webgraft's."""
+    return (_guard_prefix("guard_ask") + GUARD_ASK).replace("{tool}", tool)
+
+
+def _guard_block_message(tool: str) -> str:
+    """The refusal message when webgraft blocks a tool: the user's guard_block text, then webgraft's."""
+    return (_guard_prefix("guard_block") + GUARD_BLOCK).replace("{tool}", tool)
 
 
 def _args_dict(args: Any) -> dict:
@@ -1314,13 +1316,13 @@ def _tool_guard(tool_name: str, session_id: str, args: Any = None) -> Optional[d
         if where:
             hint = KANBAN_READ_HINT.format(where="; ".join(where)) + hint
     if mode == "block":
-        return {"action": "block", "message": _guard_block_message() + hint}
+        return {"action": "block", "message": _guard_block_message(tool_name or "this tool") + hint}
     what = tool_name or "this tool"
     if tool_name in PATH_READ_TOOLS:
         # The path comes from the model, maybe from a page: no control characters in the prompt.
         path = "".join(ch if ch.isprintable() else " " for ch in (_read_path(tool_name, args) or "the current folder"))[:300]
         what = f"{tool_name} on {path}"
-    return {"action": "approve", "message": _guard_ask_message().format(tool=what) + hint,
+    return {"action": "approve", "message": _guard_ask_message(what) + hint,
             "rule_key": f"webgraft:tool_guard:{tool_name}"}
 
 
@@ -1427,8 +1429,8 @@ def _guard_tool(tool_name: str = "", args: Any = None, session_id: str = "", too
         directive = _tool_guard(tool_name, conversation, args)
         if wrapped and directive and directive.get("action") == "modify":
             # Hermes would apply the change to the wrapper's arguments, which the tool never sees: ask.
-            directive = ({"action": "block", "message": _guard_block_message()} if guard_mode() == "block" else
-                         {"action": "approve", "message": _guard_ask_message().format(tool=tool_name),
+            directive = ({"action": "block", "message": _guard_block_message(tool_name)} if guard_mode() == "block" else
+                         {"action": "approve", "message": _guard_ask_message(tool_name),
                           "rule_key": f"webgraft:tool_guard:{tool_name}"})
     # The tools a script runs (execute_code) reach pre_tool_call only: Hermes leaves the post event to
     # the outer call (model_tools.suppress_post_tool_call_hook). Seen live: a script's web_extract never

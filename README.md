@@ -338,10 +338,12 @@ Under Settings → Plugins in Hermes Desktop, or `plugins.entries.webgraft.setti
 | `one_url_per_call` | `true` | A `web_extract` call that asks for several URLs reads only the first; the result lists the others |
 | `llms_txt` | `true` | When the site's `llms.txt` lists a Markdown version of the page, read that instead of the HTML |
 | `browser` | `when_empty` | With Crawl4AI installed: open a page in its browser only when the downloaded page has no text or almost none, a page built by scripts (`when_empty`), or every page the site served, for values scripts fill in (`always`, about 4 seconds per page) |
+| `search_demote` | `false` | A `web_search` hit with no query word in its title or URL moves to the end of the list, in the same order; nothing is removed and the backend's ranking is otherwise kept. Case is ignored, accents are not (Noûs does not match nous), and common French and English small words are skipped. For a common word that also names an entity |
 | `keyless_rescue` | `ask` | What happens when Hermes's keyless rescue would send a page or a search to an outside service: webgraft keeps it and asks first (`ask`, refused where nobody can answer), never sends it (`block`), or leaves it to Hermes (`off`). See [Hermes's keyless rescue](#limits) |
 | `respect_ai_optout` | `true` | A page that asks not to be used by AI (`noai`, `tdm-reservation: 1`) comes back as an error |
 | `tool_guard` | `ask` | Once the conversation has read web content, tools that are not read-only go to Hermes's approval prompt (`ask`, refused where nobody can answer), are refused (`block`), or run as usual (`off`). See [Prompt injection](#prompt-injection) |
 | `tool_guard_kanban` | `true` | `off`: a worker the Kanban dispatcher starts runs unguarded — nobody can answer its prompts. Hermes's own worker rules still apply, but an ordinary command or a write outside the card's workspace runs unapproved. The mark still follows the card; chat and cron keep `tool_guard`. See [Prompt injection](#prompt-injection) |
+| `guard_ask`, `guard_block` | empty | Your own text, shown before webgraft's message when a guarded tool goes to approval (`guard_ask`) or is refused (`guard_block`), for example in your language. `{tool}` is replaced by the tool's name. webgraft's message always follows and is never replaced: the refusal keeps telling the model not to work around it |
 
 Search and page reading are separate settings: webgraft only reads pages. It works with any search backend.
 

@@ -556,19 +556,24 @@ def test_guard_ask_and_block_messages_are_customizable():
     msg = hook(tool_name="terminal", session_id="s1", args={"command": "ls"})
     assert isinstance(msg, dict) and "Approve" in msg["message"]
 
-    # Custom guard_ask overrides the default approval message.
+    # A custom guard_ask comes before webgraft's approval message, never instead of it.
     ctx2 = setup({"guard_ask": "⚠️ Page lue : approuve si ce n'est pas un piège."})
     gw._mark_web("s1")
     hook2 = ctx2.hooks["pre_tool_call"]
     msg2 = hook2(tool_name="terminal", session_id="s1", args={"command": "ls"})
-    assert isinstance(msg2, dict) and msg2["message"] == "⚠️ Page lue : approuve si ce n'est pas un piège."
+    assert isinstance(msg2, dict) and msg2["action"] == "approve"
+    assert msg2["message"].startswith("⚠️ Page lue : approuve si ce n'est pas un piège.\n\n")
+    assert "Approve terminal only if" in msg2["message"]
 
-    # Custom guard_block overrides the default block message.
+    # A custom guard_block comes before webgraft's block message, which keeps telling the model
+    # not to work around the refusal.
     ctx3 = setup({"tool_guard": "block", "guard_block": "🛑 Bloqué par webgraft : page lue, outil refusé."})
     gw._mark_web("s1")
     hook3 = ctx3.hooks["pre_tool_call"]
     msg3 = hook3(tool_name="terminal", session_id="s1", args={"command": "ls"})
-    assert isinstance(msg3, dict) and msg3["action"] == "block" and msg3["message"] == "🛑 Bloqué par webgraft : page lue, outil refusé."
+    assert isinstance(msg3, dict) and msg3["action"] == "block"
+    assert msg3["message"].startswith("🛑 Bloqué par webgraft : page lue, outil refusé.\n\n")
+    assert "Do not try another tool for the same action" in msg3["message"]
 
     # Default block message still used when guard_block not set.
     ctx4 = setup({"tool_guard": "block"})
@@ -576,6 +581,38 @@ def test_guard_ask_and_block_messages_are_customizable():
     hook4 = ctx4.hooks["pre_tool_call"]
     msg4 = hook4(tool_name="terminal", session_id="s1", args={"command": "ls"})
     assert isinstance(msg4, dict) and msg4["action"] == "block" and "Blocked by webgraft" in msg4["message"]
+
+
+def test_guard_messages_survive_braces_blanks_and_odd_values():
+    # Braces in a custom text used to reach str.format and crash pre_tool_call, which Hermes treats
+    # as a block: in ask mode nothing could be approved any more.
+    ctx = setup({"guard_ask": "Check {this} and {tool} {", "guard_block": "No {0} {tool}"})
+    gw._mark_web("s1")
+    msg = ctx.hooks["pre_tool_call"](tool_name="terminal", session_id="s1", args={"command": "ls"})
+    assert msg["action"] == "approve" and msg["message"].startswith("Check {this} and terminal {\n\n")
+    assert "Approve terminal only if" in msg["message"]
+    ctx = setup({"tool_guard": "block", "guard_block": "No {0} {tool}"})
+    gw._mark_web("s1")
+    msg = ctx.hooks["pre_tool_call"](tool_name="terminal", session_id="s1", args={"command": "ls"})
+    assert msg["action"] == "block" and msg["message"].startswith("No {0} terminal\n\n")
+    # The schema default (empty), blanks, null and a non-string leave webgraft's message alone.
+    for value in ("", "   \n", None, 42, ["x"]):
+        ctx = setup({"guard_ask": value, "guard_block": value})
+        gw._mark_web("s1")
+        ask = ctx.hooks["pre_tool_call"](tool_name="terminal", session_id="s1", args={"command": "ls"})
+        assert ask["message"].startswith("webgraft: this conversation has read"), value
+        ctx = setup({"tool_guard": "block", "guard_block": value})
+        gw._mark_web("s1")
+        block = ctx.hooks["pre_tool_call"](tool_name="terminal", session_id="s1", args={"command": "ls"})
+        assert block["message"].startswith("Blocked by webgraft"), value
+
+
+def test_guard_message_defaults_in_the_schema_are_empty():
+    # Hermes Desktop's settings form shows the schema default; saving it must not change the message.
+    from ruamel.yaml import YAML
+    manifest = YAML(typ="safe").load((Path(gw.__file__).parent / "plugin.yaml").read_text(encoding="utf-8"))
+    schema = manifest["config_schema"]
+    assert schema["guard_ask"]["default"] == "" and schema["guard_block"]["default"] == ""
 
 
 def test_later_turns_get_the_short_reminder():
