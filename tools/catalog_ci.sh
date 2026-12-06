@@ -6,12 +6,14 @@
 #   bash tools/catalog_ci.sh my-entry.yaml   # an entry you are about to submit (new sha)
 #   KEEP=1 bash tools/catalog_ci.sh          # keep Hermes's cloned tree afterwards, to inspect it
 #
-# Nothing of Hermes's is copied here: every run clones NousResearch/hermes-agent (main, sparse,
-# shallow) and runs its own scripts, unmodified:
+# Nothing of Hermes's is copied here: every run clones NousResearch/hermes-agent (main, full commit
+# graph and tags, blobs on demand, as the workflow does) and runs its own scripts, unmodified:
 #   1. structural             scripts/validate_plugin_catalog.py plugin-catalog/
 #   2. pinned-source-validate  scripts/ci/catalog_validate_pinned_entries.py
 #      (clones the entry's repo at its pinned sha, symlink / payload / self-updater checks,
-#       hermes plugins validate --install-deps)
+#       hermes plugins validate --install-deps, by the Hermes of that main checkout: the workflow
+#       installs it, so this does too, in the throwaway venv with its own HERMES_HOME; the Hermes
+#       installed on this machine is neither used nor touched)
 # then a step of webgraft's own, not part of Nous's CI:
 #   3. preview  website/scripts/extract-plugins.py on the entry alone, as the docs deploy publishes it:
 #      what Hermes Desktop / CLI and the /docs/plugins page will show (tools/catalog_preview.py),
@@ -35,9 +37,10 @@ WORK="$(mktemp -d)"
 TREE="$WORK/hermes-agent"
 if [ "${KEEP:-0}" = 1 ]; then trap 'echo "Hermes tree kept: $TREE"' EXIT; else trap 'rm -rf "$WORK"' EXIT; fi
 
-echo "== Cloning $UPSTREAM (main, sparse, shallow)"
-git clone -q --depth 1 --filter=blob:none --sparse "$UPSTREAM" "$TREE"
-git -C "$TREE" sparse-checkout set scripts plugin-catalog .github/workflows website/scripts
+echo "== Cloning $UPSTREAM (main; commit graph and tags, files on demand)"
+# The workflow checks out with fetch-depth 0: Hermes reads its version from the release tags merged
+# into HEAD, and the validator compares it with an entry's requires_hermes.
+git clone -q --filter=tree:0 "$UPSTREAM" "$TREE"
 HEAD_SHA="$(git -C "$TREE" rev-parse HEAD)"
 echo "   main at $HEAD_SHA ($(git -C "$TREE" log -1 --format=%cd))"
 echo "   browse it: $UPSTREAM/tree/$HEAD_SHA"
@@ -68,6 +71,16 @@ uv venv -q --python "$PYVER" "$WORK/venv"
 uv pip install -q --python "$WORK/venv/Scripts/python.exe" "$RUAMEL"
 PY="$WORK/venv/Scripts/python.exe"
 echo "   python $("$PY" -c 'import platform; print(platform.python_version())'), $RUAMEL (from the workflow)"
+# "Prepare Hermes from the PR's own checkout" (setup-pm, extras []): the pinned-source job runs on
+# setup-pm's interpreter (the CPython pinned in pm/lock.json), with main's locked core dependencies
+# and Hermes itself, editable (it refuses a wheel build). A second throwaway venv, its own HERMES_HOME.
+HPYVER="$(grep -oE 'cpython-[0-9]+\.[0-9]+\.[0-9]+' "$TREE/pm/lock.json" | head -1 | cut -d- -f2)"
+echo "   installing Hermes from main's checkout (python $HPYVER from pm/lock.json) into a throwaway venv"
+uv venv -q --python "$HPYVER" "$WORK/hermes-venv"
+(cd "$TREE" && UV_PROJECT_ENVIRONMENT="$(cygpath -w "$WORK/hermes-venv")" uv sync -q --locked --no-dev)
+HPY="$WORK/hermes-venv/Scripts/python.exe"
+HERMES_VENV_BIN="$WORK/hermes-venv/Scripts"
+echo "   $("$HERMES_VENV_BIN/hermes.exe" --version 2>/dev/null | head -1)"
 
 export GIT_TIMEOUT_EXE="$(cygpath -w "$(command -v timeout)")"
 export PYTHONIOENCODING=utf-8
@@ -76,7 +89,8 @@ echo "== 1/3 structural"
 (cd "$TREE" && "$PY" scripts/validate_plugin_catalog.py plugin-catalog/)
 
 echo "== 2/3 pinned-source-validate ($NAME)"
-CHANGED_FILES="plugin-catalog/$NAME" "$PY" -I "$(cygpath -w "$HERE/catalog_ci_windows.py")" "$(cygpath -w "$TREE")"
+mkdir -p "$WORK/hermes-home"
+PATH="$HERMES_VENV_BIN:$PATH" HERMES_HOME="$(cygpath -w "$WORK/hermes-home")" CHANGED_FILES="plugin-catalog/$NAME" "$HPY" -I "$(cygpath -w "$HERE/catalog_ci_windows.py")" "$(cygpath -w "$TREE")"
 
 echo "== Nous's Plugin Catalog CI passed locally for $NAME"
 

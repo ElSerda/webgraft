@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 # (contract, why webgraft relies on it, core file, patterns that must ALL match)
+# The core file may be a tuple: candidates newest first, the first one present is checked.
 CONTRACTS = [
     ("hook-crash-semantics",
      "pre_tool_call fails CLOSED (block on raise/timeout), every other hook fails OPEN "
@@ -42,7 +43,7 @@ CONTRACTS = [
     ("post-tool-payload",
      "post_tool_call receives tool_name/args/result/session_id/conversation_id — the mark "
      "and the card record read them",
-     "model_tools.py",
+     ("tools/calls.py", "model_tools.py"),  # 0.23.6 moved the emitter to tools/calls.py
      [r"post_tool_call", r"conversation_id"]),
     ("transform-seams",
      "transform_tool_result (first string wins) annotates pages; transform_llm_output "
@@ -75,7 +76,7 @@ CONTRACTS = [
      [r"Finite like the"]),
     ("kanban-instant-approval",
      "finite turns resolve approvals from approvals.single_query_mode (deny by default)",
-     "tools/approval.py",
+     ("approval/context.py", "tools/approval.py"),  # 0.23.6: tools.approval -> approval/ (shim kept)
      [r"single_query_mode"]),
     ("kanban-prompt-format",
      "the card prompt sections webgraft parses (parent results, recent work, metadata, "
@@ -107,7 +108,7 @@ CONTRACTS = [
 ]
 
 # Informational: not a drift, a decision point.
-RESCUE_HOOK_FILES = ["model_tools.py", "tools/web_tools_rescue.py",
+RESCUE_HOOK_FILES = ["tools/calls.py", "model_tools.py", "tools/web_tools_rescue.py",
                      "hermes_cli/plugins_dispatch.py"]
 
 
@@ -153,6 +154,8 @@ def main() -> int:
 
     drift = 0
     for name, why, rel, patterns in CONTRACTS:
+        if isinstance(rel, tuple):
+            rel = next((r for r in rel if (core / r).is_file()), rel[0])
         path = core / rel
         if not path.is_file():
             print(f"DRIFT  {name}: {rel} is gone")
