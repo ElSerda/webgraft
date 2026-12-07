@@ -152,6 +152,24 @@ def test_queries_in_other_scripts_leave_the_list_alone():
         assert d["data"]["web"][0]["title"] == first
 
 
+def test_script_neutral_letters_in_a_query_do_not_turn_the_setting_off():
+    # U+02BC (Ukrainian apostrophe), U+02BB (Uzbek), micro sign, ordinal indicator: used in Latin and
+    # Cyrillic text but named after no script. They used to make every such query a no-op.
+    for query, match in [("компʼютер ціна", "ціна та наявність"),
+                         ("Oʻzbekiston", "Oʻzbekiston Respublikasi"),
+                         ("5µm filter", "Water filter guide"),
+                         ("nº 5 Chanel", "Chanel parfums")]:
+        d = data_of({"title": "Gardening tips", "url": "https://g.example/"}, {"title": match, "url": "https://m.example/"})
+        assert gw._demote_zero_match(d, query) is True, query
+        assert d["data"]["web"][0]["title"] == match
+
+
+def test_kana_modifier_letters_do_not_open_a_japanese_query():
+    d = data_of({"title": "コーヒー", "url": "https://a.example/"}, {"title": "Coffee", "url": "https://b.example/"})
+    assert gw._demote_zero_match(d, "コーヒー coffee") is False
+    assert gw._demote_zero_match(d, "人々 people") is False
+
+
 def test_a_latin_word_inside_another_script_still_matches():
     hits = [{"title": t, "url": f"https://{i}.example/"} for i, t in enumerate(
         ["\u82f9\u679ciPhone15\u53d1\u5e03\u4f1a", "iPhone15\u306e\u65b0\u6a5f\u80fd",

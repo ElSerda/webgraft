@@ -1523,8 +1523,20 @@ def _demote_char(ch: str) -> bool:
 
 
 def _demote_query_ok(query: str) -> bool:
-    """False when the query holds a letter of another script: no word match makes sense there."""
-    return all(_demote_char(ch) for ch in query if ch.isalpha())
+    """False when the query holds a letter of another script: no word match makes sense there.
+    Letters that Latin and Cyrillic text uses without carrying a script name stay allowed: modifier
+    letters (the Ukrainian apostrophe U+02BC, the Uzbek U+02BB) and compatibility letters whose
+    NFKC form is Latin, Greek or Cyrillic (micro sign, ordinal indicators, Kelvin sign)."""
+    for ch in query:
+        if not ch.isalpha() or _demote_char(ch):
+            continue
+        if unicodedata.category(ch) == "Lm" and not unicodedata.name(ch, "").startswith(("CJK", "HIRAGANA", "KATAKANA", "HALFWIDTH")):
+            continue
+        folded = unicodedata.normalize("NFKC", ch)
+        if folded != ch and all(_demote_char(c) for c in folded if c.isalpha()):
+            continue
+        return False
+    return True
 
 
 def _demote_words(text: str) -> list:
