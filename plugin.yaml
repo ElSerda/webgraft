@@ -1,5 +1,5 @@
 name: webgraft
-version: 0.3.4
+version: 0.3.5
 manifest_version: 2
 api_version: 1
 description: "Local page and document reading for web_extract, and the pages opened for the answer, as clickable sources"
@@ -71,7 +71,7 @@ config_schema:
     type: bool
     default: false
     label: Demote off-query search results
-    description: "A web_search hit with no query word in its title or URL moves to the tail of the list, keeping its relative order; the backend ranking is otherwise untouched and nothing is removed. Case-folded match without diacritic folding (Noûs does not match nous), common French/English function words ignored. Targets locale noise (a common word matching an entity query) without re-scoring consensus results"
+    description: "A web_search hit with no query word in its title or URL moves to the tail of the list, keeping its relative order; the backend ranking is otherwise untouched and nothing is removed. Case-folded match without diacritic folding (Noûs does not match nous), common French/English function words ignored, URLs read decoded; Latin, Greek and Cyrillic queries only (any other script leaves the list as it is). Targets locale noise (a common word matching an entity query) without re-scoring consensus results"
   guard_ask:
     type: str
     default: ""

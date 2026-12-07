@@ -17,15 +17,18 @@ Hooks only, no extra model call:
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
 
 from . import compat, footer
 
@@ -1500,8 +1503,64 @@ _DEMOTE_STOPWORDS = frozenset(
     "est sont ont fait the an of to in is it for and or as at by from this that these those "
     "be are was were been being have has had do does did will would can could should may "
     "might must not no nor so than too very just about into over after before then once "
-    "here there when where why how all any both each few more most other some such only own same".split()
+    "here there when where why how all any both each few more most other some such only own same "
+    "où été être très après déjà même ça".split()
 )
+# search_demote matches whole words, which only means something in scripts that put spaces
+# between words and do not glue particles to them: Latin, Greek, Cyrillic. Any other script
+# (CJK, Thai, Korean, Arabic, Hebrew, Devanagari...) in the query leaves the list as it is, and
+# in a title or URL it ends the word ("iPhone15" still matches "\u82f9\u679ciPhone15\u53d1\u5e03\u4f1a").
+_DEMOTE_SCRIPTS = ("LATIN ", "GREEK ", "CYRILLIC ", "DIGIT ", "COMBINING ")
+
+
+@functools.lru_cache(maxsize=4096)
+def _demote_char(ch: str) -> bool:
+    """True when ch is part of a search_demote word: a letter, digit or combining mark of a
+    space-separated European script."""
+    if not (ch.isalnum() or unicodedata.category(ch).startswith("M")):
+        return False
+    return unicodedata.name(ch, "").startswith(_DEMOTE_SCRIPTS)
+
+
+def _demote_query_ok(query: str) -> bool:
+    """False when the query holds a letter of another script: no word match makes sense there."""
+    return all(_demote_char(ch) for ch in query if ch.isalpha())
+
+
+def _demote_words(text: str) -> list:
+    """Words for search_demote: NFC, case-folded, accents kept (no folding: noûs is not nous),
+    invisible format characters (soft hyphen, zero-width joiners) dropped, and a word ends at any
+    character that is not a letter, digit or combining mark of Latin, Greek or Cyrillic.
+    (a-z0-9 alone split "café" into "caf" and "Noûs" into "no" + "s".)"""
+    text = unicodedata.normalize("NFC", text).casefold().replace("i\u0307", "i")  # \u0130 folds to i + dot
+    words, word = [], []
+    for ch in text:
+        if unicodedata.category(ch) == "Cf":
+            continue
+        if _demote_char(ch):
+            word.append(ch)
+        elif word:
+            words.append("".join(word))
+            word = []
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def _readable_url(url: str) -> str:
+    """The URL as a reader sees it: percent-escapes decoded, a punycode host in its own script."""
+    text = unquote(url, errors="replace")
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return text
+    labels = []
+    for label in host.split("."):
+        try:
+            labels.append(label.encode("ascii").decode("idna") if label.startswith("xn--") else label)
+        except (UnicodeError, ValueError):
+            labels.append(label)
+    return text + " " + ".".join(labels)
 
 
 def _demote_zero_match(data: dict, query: str) -> bool:
@@ -1516,13 +1575,12 @@ def _demote_zero_match(data: dict, query: str) -> bool:
     hits = (data.get("data") or {}).get("web")
     if not isinstance(hits, list) or len(hits) < 2 or not all(isinstance(h, dict) for h in hits):
         return False
-    tokens = {t for t in re.split(r"[^a-z0-9]+", query.casefold()) if len(t) > 1} - _DEMOTE_STOPWORDS
-    if not tokens:
+    tokens = {t for t in _demote_words(query) if len(t) > 1} - _DEMOTE_STOPWORDS
+    if not tokens or not _demote_query_ok(query):
         return False
 
     def hit_words(hit: dict) -> set:
-        text = " ".join(str(hit.get(k) or "") for k in ("title", "url")).casefold()
-        return set(re.split(r"[^a-z0-9]+", text))
+        return set(_demote_words(str(hit.get("title") or "") + " " + _readable_url(str(hit.get("url") or ""))))
 
     flags = [bool(tokens & hit_words(h)) for h in hits]
     keep = [h for h, f in zip(hits, flags) if f]

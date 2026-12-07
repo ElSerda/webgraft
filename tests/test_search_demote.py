@@ -96,6 +96,97 @@ def test_stopword_only_query_is_a_noop():
     assert gw._demote_zero_match(d, "le la de nous") is False
 
 
+def test_accented_letters_stay_inside_their_word():
+    # a-z0-9 splitting cut "café" into "caf" and "crème" into "cr" + "me": "CAF" then counted as
+    # on-query and stayed on top, while the page about café crème was judged on fragments.
+    caf = {"title": "CAF : allocations familiales", "url": "https://caf.example/"}
+    match = {"title": "Café crème maison", "url": "https://recette.example/"}
+    d = data_of(caf, match)
+    assert gw._demote_zero_match(d, "café crème") is True
+    assert [h["title"] for h in d["data"]["web"]] == [match["title"], caf["title"]]
+
+
+def test_an_accented_query_word_is_matched_whole():
+    # "Noûs" used to split into "no" (a stopword) and "s" (too short): no token, nothing moved.
+    d = data_of(ON_TOPIC, NOUS_WIKI)
+    assert gw._demote_zero_match(d, "Noûs") is True
+    assert d["data"]["web"][0]["title"] == NOUS_WIKI["title"]
+
+
+def test_a_percent_encoded_or_punycode_url_is_read_decoded():
+    wiki = {"title": "Zoe Saldana — Wikipédia", "url": "https://fr.wikipedia.org/wiki/Zo%C3%AB_Salda%C3%B1a"}
+    shop = {"title": "Café boutique", "url": "https://xn--caf-dma.fr/"}
+    other = {"title": "Celebrity news", "url": "https://news.example/"}
+    d = data_of(other, wiki)
+    assert gw._demote_zero_match(d, "Zoë Saldaña") is True
+    assert d["data"]["web"][0]["url"] == wiki["url"]
+    d = data_of(other, dict(shop, title="Boutique en ligne"))
+    assert gw._demote_zero_match(d, "café") is True
+    assert d["data"]["web"][0]["url"] == shop["url"]
+
+
+def test_composed_and_decomposed_accents_are_the_same_word_and_never_folded():
+    decomposed = {"title": "Café de Flore", "url": "https://flore.example/"}
+    plain = {"title": "Cafe Restaurant", "url": "https://restaurant.example/"}
+    d = data_of(plain, decomposed)
+    assert gw._demote_zero_match(d, "café") is True  # composed query, decomposed title
+    assert d["data"]["web"][0]["title"] == decomposed["title"]
+    d = data_of(decomposed, plain)
+    assert gw._demote_zero_match(d, "café") is True  # decomposed query does not fold to "cafe"
+    assert d["data"]["web"][0]["title"] == decomposed["title"]
+
+
+def test_queries_in_other_scripts_leave_the_list_alone():
+    # Whole-word matching means nothing without spaces (CJK, Thai) or with glued particles and
+    # prefixes (Korean, Hebrew, Arabic); Devanagari is left alone too. Only Latin, Greek, Cyrillic.
+    cases = [
+        ("\u6771\u4eac \u5929\u6c17", "\u6771\u4eac\u306e\u5929\u6c17 - tenki.jp", "\u6771\u4eac \u5929\u6c17\u4e88\u5831"),
+        ("\uc11c\uc6b8", "\uc11c\uc6b8\uc758 \ub0a0\uc528", "\uc11c\uc6b8 \ub0a0\uc528"),
+        ("\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd", "\u05d1\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd", "\u05d9\u05e8\u05d5\u05e9\u05dc\u05d9\u05dd \u05d4\u05d9\u05d5\u05dd"),
+        ("\u092d\u093e\u0930\u0924", "\u092d\u093e\u0930\u0924\u0940 \u090f\u092f\u0930\u091f\u0947\u0932", "\u092d\u093e\u0930\u0924 \u0938\u0930\u0915\u093e\u0930"),
+        ("\uff84\uff73\uff77\uff6e\uff73", "\u5929\u6c17", "\uff84\uff73\uff77\uff6e\uff73"),
+    ]
+    for query, first, second in cases:
+        d = data_of({"title": first, "url": "https://a.example/"}, {"title": second, "url": "https://b.example/"})
+        assert gw._demote_zero_match(d, query) is False, query
+        assert d["data"]["web"][0]["title"] == first
+
+
+def test_a_latin_word_inside_another_script_still_matches():
+    hits = [{"title": t, "url": f"https://{i}.example/"} for i, t in enumerate(
+        ["\u82f9\u679ciPhone15\u53d1\u5e03\u4f1a", "iPhone15\u306e\u65b0\u6a5f\u80fd",
+         "\u0e23\u0e35\u0e27\u0e34\u0e27iPhone15", "Gardening tips"])]
+    d = data_of(*hits)
+    assert gw._demote_zero_match(d, "iPhone15") is True
+    assert [h["title"] for h in d["data"]["web"]][:3] == [h["title"] for h in hits[:3]]
+    assert d["data"]["web"][-1]["title"] == "Gardening tips"
+
+
+def test_invisible_format_characters_do_not_split_a_word():
+    soft = {"title": "Wiki\u00adpedia, the free encyclopedia", "url": "https://w.example/"}
+    other = {"title": "News", "url": "https://n.example/"}
+    d = data_of(other, soft)
+    assert gw._demote_zero_match(d, "wikipedia") is True
+    assert d["data"]["web"][0]["title"] == soft["title"]
+
+
+def test_turkish_dotted_capital_i_matches_its_plain_i():
+    official = {"title": "İstanbul Büyükşehir Belediyesi", "url": "https://www.ibb.gov.tr/"}
+    other = {"title": "Weather report", "url": "https://weather.example/"}
+    d = data_of(other, official)
+    assert gw._demote_zero_match(d, "Istanbul") is True
+    assert d["data"]["web"][0]["title"] == official["title"]
+
+
+def test_accented_function_words_are_skipped():
+    # "été" is a stopword: only "soleil" counts, so the hit holding only "Été" moves to the end.
+    summer = {"title": "\u00c9t\u00e9 2024", "url": "https://s.example/"}
+    sun = {"title": "Soleil et plage", "url": "https://p.example/"}
+    d = data_of(summer, sun)
+    assert gw._demote_zero_match(d, "\u00e9t\u00e9 soleil") is True
+    assert [h["title"] for h in d["data"]["web"]] == [sun["title"], summer["title"]]
+
+
 def test_diacritics_are_not_folded():
     accent = {"title": "Café de la Gare", "url": "https://gare.example/"}
     plain = {"title": "Cafe Restaurant", "url": "https://restaurant.example/"}
